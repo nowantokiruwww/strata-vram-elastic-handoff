@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata 多卡显存自动让给生图模型 · 方法与思路</title>
+<style>
+  :root{
+    --bg:#0b1020; --bg2:#111a33; --card:#151f3d; --line:#26355c;
+    --fg:#e8eefc; --muted:#93a3c4; --accent:#5b8cff; --green:#39d98a;
+    --amber:#ffb547; --red:#ff6b6b; --cyan:#39c5cf; --violet:#a78bfa;
+    --mono:"JetBrains Mono","Cascadia Code",Consolas,"SF Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:system-ui,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:radial-gradient(1200px 700px at 15% -10%, #182450 0%, transparent 55%),
+               radial-gradient(1000px 700px at 95% 110%, #1b2d52 0%, transparent 55%),
+               var(--bg);
+    color:var(--fg);
+  }
+  a{color:var(--accent);text-decoration:none}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 26px 60px}
+
+  /* ---------- 头部 ---------- */
+  header{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-end;justify-content:space-between;
+    border-bottom:1px solid var(--line);padding-bottom:18px;margin-bottom:22px}
+  .kicker{font-size:13px;letter-spacing:.22em;color:var(--accent);text-transform:uppercase;margin-bottom:10px}
+  h1{font-size:38px;line-height:1.15;margin:0 0 10px;font-weight:800}
+  h1 em{font-style:normal;background:linear-gradient(90deg,#5b8cff,#39c5cf 55%,#39d98a);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{color:var(--muted);font-size:15px;line-height:1.7;max-width:720px}
+  .badges{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+  .badge{font-size:12px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);
+    background:#101a33;color:#c6d3ee;white-space:nowrap}
+  .badge.g{color:#a7f3d0;border-color:#1f6b4a;background:#0d2a1f}
+  .badge.y{color:#ffe2b3;border-color:#7a5520;background:#2a1d0b}
+  .badge.w{color:#cfe0ff;border-color:#2b437a;background:#0f1b38}
+
+  /* ---------- 卡片/布局 ---------- */
+  .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}
+  .card{grid-column:span 12;background:linear-gradient(180deg,rgba(23,33,64,.95),rgba(17,26,51,.95));
+    border:1px solid var(--line);border-radius:16px;padding:20px 22px;box-shadow:0 18px 40px -26px rgba(0,0,0,.8)}
+  .card h2{font-size:21px;margin:0 0 8px;display:flex;align-items:center;gap:10px}
+  .card h2 .n{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
+    border-radius:9px;font-size:14px;background:#1b2c58;border:1px solid #2e4888;color:#9db8ff;flex:0 0 auto}
+  .card p{color:#c6d3ee;line-height:1.75;font-size:14.5px;margin:8px 0}
+  .muted{color:var(--muted)}
+  .span6{grid-column:span 6}.span4{grid-column:span 4}.span8{grid-column:span 8}.span5{grid-column:span 5}.span7{grid-column:span 7}
+  @media(max-width:900px){.span4,.span5,.span6,.span7,.span8{grid-column:span 12} h1{font-size:29px}}
+
+  code,.mono{font-family:var(--mono);font-size:13px}
+  .cmd{display:block;white-space:pre-wrap;background:#0c1429;border:1px solid #22315a;border-radius:10px;
+    padding:10px 12px;color:#b9ccff;margin:10px 0;line-height:1.7;overflow-x:auto}
+  .cmd .c{color:#6f83ad}
+  .tag{display:inline-block;font-size:12px;padding:2px 9px;border-radius:6px;border:1px solid var(--line);
+    color:#9db8ff;background:#101a33}
+
+  /* ---------- 时间轴/进度 ---------- */
+  .rail{position:fixed;top:0;left:0;height:3px;width:100%;background:transparent;z-index:50}
+  .rail b{display:block;height:3px;width:0%;background:linear-gradient(90deg,#5b8cff,#39c5cf,#39d98a);
+    box-shadow:0 0 12px #39c5cf88}
+  .shots{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:6px 0 2px}
+  .shots .badge{cursor:pointer;user-select:none}
+  .shots .badge.on{border-color:#5b8cff;background:#1b2c58;color:#fff}
+
+  /* ---------- 动画：场景淡入 ---------- */
+  .scene{opacity:0;transform:translateY(14px);transition:opacity .6s ease,transform .6s ease}
+  .scene.in{opacity:1;transform:none}
+
+  /* ---------- 第1段：显存对比条 ---------- */
+  .vram{margin:16px 0 6px}
+  .row{display:flex;align-items:center;gap:12px;margin:9px 0}
+  .row .lab{width:150px;flex:0 0 auto;font-size:13px;color:var(--muted);text-align:right}
+  .bar{position:relative;flex:1;height:34px;border-radius:9px;border:1px solid #26355c;background:#0c1429;overflow:hidden}
+  .seg{position:absolute;top:0;height:100%;display:flex;align-items:center;padding-left:10px;
+    font-size:12px;color:#fff;white-space:nowrap;overflow:hidden;transition:all .9s cubic-bezier(.4,0,.2,1)}
+  .seg.weights{left:0;background:linear-gradient(90deg,#2a3f76,#3a5699);width:0}
+  .seg.cache{left:69%;background:linear-gradient(90deg,#5b8cff,#39c5cf);width:0}
+  .seg.cache.shrunk{background:linear-gradient(90deg,#a78bfa,#c084fc)}
+  .seg.free{right:0;background:linear-gradient(90deg,#12351f,#1f6b4a);color:#9ff0c4;width:0;justify-content:flex-end;padding-right:10px}
+  .bar .cap{position:absolute;top:50%;transform:translateY(-50%);font-size:12px;color:#9fb0d6;padding:0 10px}
+  .note{font-size:12.5px;color:var(--muted);line-height:1.7;margin-top:8px}
+  .pulse{animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:.55}50%{opacity:1}}
+
+  /* ---------- 第2段：流程 ---------- */
+  .flow{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch;margin:14px 0 4px}
+  .node{flex:1 1 150px;min-width:150px;background:#0f1a35;border:1px solid #26355c;border-radius:12px;
+    padding:12px 12px;position:relative;opacity:.45;transition:all .4s ease}
+  .node.on{opacity:1;border-color:#39c5cf;box-shadow:0 0 0 1px #39c5cf44,0 0 26px -8px #39c5cf99;transform:translateY(-2px)}
+  .node .t{font-size:13px;font-weight:700;color:#dbe6ff;margin-bottom:4px;display:flex;gap:6px;align-items:center}
+  .node .t .dot{width:8px;height:8px;border-radius:50%;background:#5b8cff}
+  .node.on .t .dot{background:#39c5cf;box-shadow:0 0 10px #39c5cf}
+  .node .d{font-size:12px;color:#93a3c4;line-height:1.6}
+  .node .code{font-family:var(--mono);font-size:11.5px;color:#b9ccff;margin-top:6px;word-break:break-all}
+  .arrow{display:flex;align-items:center;color:#3e5488;font-size:18px;flex:0 0 auto}
+  @media(max-width:900px){.arrow{display:none}}
+
+  /* ---------- 第3段：数据 ---------- */
+  .stat{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}
+  .stat .box{flex:1 1 150px;background:#0f1a35;border:1px solid #26355c;border-radius:12px;padding:14px}
+  .stat .v{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+  .stat .v.g{color:var(--green)} .stat .v.b{color:#7fb0ff} .stat .v.y{color:var(--amber)}
+  .stat .k{font-size:12px;color:var(--muted);margin-top:2px}
+  .count{display:inline-block;min-width:2ch;font-variant-numeric:tabular-nums}
+
+  /* ---------- 第4段：接口表 ---------- */
+  table{width:100%;border-collapse:collapse;margin:10px 0 4px;font-size:13.5px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #22315a;vertical-align:top}
+  th{color:#9db8ff;font-weight:600;font-size:12.5px;letter-spacing:.02em}
+  td.y{color:#ffd08a} td.g{color:#9ff0c4} td.r{color:#ff9d9d}
+  .pill{font-family:var(--mono);font-size:12px;padding:1px 7px;border-radius:6px;background:#0c1429;border:1px solid #22315a;color:#b9ccff}
+
+  /* ---------- 第5段：收尾 ---------- */
+  .quote{border-left:3px solid #39c5cf;padding:6px 0 6px 16px;color:#dbe6ff;font-size:15px;line-height:1.8;margin:12px 0}
+  .quote b{color:#9ff0c4}
+  .steps{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+  .step{flex:1 1 170px;background:#0f1a35;border:1px solid #26355c;border-radius:12px;padding:12px}
+  .step .i{font-family:var(--mono);font-size:12px;color:#5b8cff}
+  .step .t{font-size:13.5px;font-weight:700;margin:4px 0}
+  .step .d{font-size:12px;color:#93a3c4;line-height:1.6}
+
+  footer{margin-top:30px;padding-top:16px;border-top:1px solid var(--line);color:#6f83ad;font-size:12.5px;
+    display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  .hint{font-size:12px;color:#6f83ad}
+</style>
+</head>
+<body>
+<div class="rail"><b id="rail"></b></div>
+<div class="wrap">
+
+  <header>
+    <div>
+      <div class="kicker">Strata × ComfyUI · 显存让出方案</div>
+      <h1>让 <em>Qwen4</em> 在多卡上<br>自动把显存<em>让给</em>生图模型</h1>
+      <div class="sub">
+        双 RTX 2080 Ti 上，Strata（Qwen4-35B-A3B）与 ComfyUI（MOSS / Qwen-Image）共用两张卡。
+        方案只有两步：给引擎打开 <b>分段专家缓存</b>（<span class="mono">--vram-elastic</span>），
+        再由 ComfyUI 在每次生图前后调用 <span class="mono">POST /v1/vram</span> 让出、归还显存。
+      </div>
+      <div class="badges">
+        <span class="badge g">per-GPU elastic（main 0.1.83+）</span>
+        <span class="badge w">layer split · 双卡</span>
+        <span class="badge y">让出 19 ms</span>
+        <span class="badge y">恢复 1064 ms</span>
+        <span class="badge">@133s 场景动画 · 适合 hyperframe 录屏/转视频</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============ 1. 问题 ============ -->
+  <section class="card scene" data-scene="0">
+    <h2><span class="n">1</span> 问题：一块“整块分配”的专家缓存</h2>
+    <p>Qwen4 的显存里有一大块是 <b>expert cache（专家缓存）</b>，原来是一整块 <span class="mono">cudaMalloc</span>，
+       只能整块分配/整块释放。不释放 → 生图模型放不下；释放 → Qwen4 自己没缓存、回答变慢。</p>
+
+    <div class="vram" id="vram">
+      <div class="row">
+        <div class="lab">平时（Qwen4 满缓存）</div>
+        <div class="bar">
+          <div class="seg weights" id="w1" style="width:69%">其他权重 · KV · 上下文 ~15 GiB</div>
+          <div class="seg cache" id="c1" style="left:69%;width:26%">expert cache 9618 槽</div>
+          <div class="seg free" style="width:5%"></div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="lab">生图时（让出后）</div>
+        <div class="bar">
+          <div class="seg weights" style="width:69%">其他权重 · KV · 上下文 <span class="muted">（不动）</span></div>
+          <div class="seg cache shrunk" id="c2" style="left:69%;width:7%">2520 槽</div>
+          <div class="seg free" id="f2" style="width:24%">留给生图模型 · 每卡 13 GiB</div>
+        </div>
+      </div>
+      <div class="note">每卡 22 GiB 中：Qwen4 常驻 ~14.2 GiB。把 expert cache 从 15.27 GiB 压到 4.00 GiB，
+        就腾出 <b class="mono">13 000 MiB / 卡</b> 给生图模型——KV / 权重 / 上下文一点不挪。</div>
+    </div>
+  </section>
+
+  <!-- ============ 2. 机制 ============ -->
+  <section class="card scene" data-scene="1">
+    <h2><span class="n">2</span> 机制：把缓存拆成 512 MiB 的段</h2>
+    <div class="grid">
+      <div class="span6">
+        <p><b>改动前</b>：整块。让出就必须整块放弃 → 只能“要么全给、要么不给”。</p>
+        <p><b>改动后</b>：<span class="mono">--vram-elastic</span>（issue #533 / #1034）把缓存按
+          <span class="mono">vram_segment_mib</span>（默认 512、最小 64）分段：</p>
+        <ul class="muted" style="line-height:1.9;font-size:14px">
+          <li>shrink：<span class="mono">cuMemUnmap</span> 掉<b>末尾的段</b>，段内专家变成 CPU miss</li>
+          <li>grow：段映射回来，按 <span class="mono">(residency, slot)</span> 放回原槽位</li>
+          <li>prompt 路径的借用槽跟着缩，chunk 自动降档（4096 → 1024）</li>
+          <li>下限保护：128 槽 + 最小 prompt chunk 缓冲</li>
+        </ul>
+      </div>
+      <div class="span6">
+        <span class="cmd"><span class="c"># 引擎启动参数</span>
+--vram-elastic
+--vram-reserve-mib 512        <span class="c"># 平时只留 512 MiB 空闲</span>
+--kv int8 --kv-resident 524288
+
+<span class="c"># profile (q4iq4.json)</span>
+"vram_elastic": true,
+"gpu": [0, 1], "gpu_order": "as_given",
+"gpu_roles": { "0": "helper", "1": "main" }</span>
+        <p class="note">关键坑：最初 <span class="mono">--vram-elastic</span> 是<b>单卡限定</b>，layer split 下会被引擎关掉
+          （<span class="mono">--vram-elastic is off: …</span>）。换 <b>main 分支构建</b>（0.1.83，<span class="mono">-DSTRATA_GEOMETRY=q4_lite</span>，sm_75）
+          后拿到 <b>per-GPU elastic</b>；PR #2522 的旧分支实测跑不通。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 3. 自动化流程 ============ -->
+  <section class="card scene" data-scene="2">
+    <h2><span class="n">3</span> 自动化：ComfyUI 每次生图前后自动让出 / 归还</h2>
+    <p><span class="mono">qwen4_handoff.py</span> 挂在 <span class="mono">POST /prompt</span> 上——UI、API、skill、其他会话全部生效。</p>
+    <div class="flow" id="flow">
+      <div class="node"><div class="t"><span class="dot"></span>请求到达</div><div class="d">POST /prompt</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="t"><span class="dot"></span>按需让出</div><div class="d">只给缺的那张卡发</div><div class="code">POST /v1/vram<br>{"reserve_mib": N, "device": k}</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="t"><span class="dot"></span>任务入队</div><div class="d">before_prompt() → prompt_queued()</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="t"><span class="dot"></span>队列空闲 2 s</div><div class="d">避免两个 prompt 之间抖动</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="t"><span class="dot"></span>卸载生图模型</div><div class="d">POST /free<br>unload_models · free_memory</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="t"><span class="dot"></span>归还</div><div class="d">每卡回 512 MiB</div><div class="code">POST /v1/vram<br>{"reserve_mib": 512, "device": k}</div></div>
+    </div>
+    <p class="note">后台 monitor 线程每 0.5 s 轮询一次队列；卸载后固定等 5 s 让 ComfyUI worker 消费掉 /free 标记，再恢复 Qwen4。</p>
+  </section>
+
+  <!-- ============ 4. 实测 ============ -->
+  <section class="card scene" data-scene="3">
+    <h2><span class="n">4</span> 实测数据（本机双 RTX 2080 Ti）</h2>
+    <div class="stat">
+      <div class="box"><div class="v b"><span class="count" data-to="19">0</span> ms</div><div class="k">按需让出（只 GPU0）<br>Qwen4 缓存不动</div></div>
+      <div class="box"><div class="v g"><span class="count" data-to="1064">0</span> ms</div><div class="k">恢复满缓存<br>（每卡回 512 MiB）</div></div>
+      <div class="box"><div class="v y"><span class="count" data-to="2048">0</span> MiB</div><div class="k">本次让出（旧写法 13000 × 2 卡）</div></div>
+      <div class="box"><div class="v"><span class="count" data-to="13">0</span> s</div><div class="k">768×768 出图<br>（12–13 s）</div></div>
+    </div>
+    <table>
+      <tr><th>阶段</th><th>每卡 reserve</th><th>缓存槽位（两卡）</th><th>缓存占用</th><th>耗时</th></tr>
+      <tr><td>平时（满缓存）</td><td>512 MiB</td><td>9618 / 9618</td><td>15.27 GiB</td><td class="muted">—</td></tr>
+      <tr><td>按需让出（新）</td><td class="y">2048 MiB（仅 GPU0）</td><td class="g">9618 / 9618 不动</td><td>15.27 GiB</td><td class="g">19 ms</td></tr>
+      <tr><td>画完恢复</td><td>512 MiB</td><td>9618 / 9618</td><td>15.27 GiB</td><td class="g">1064 ms</td></tr>
+    </table>
+    <p class="note">让出期间 Qwen4 仍能回答（被压掉的专家走 CPU）；按需后多数请求根本不动缓存。MOSS 编辑带参考图时会多算 42 层参考 KV（1MP≈4016 MiB）。</p>
+  </section>
+
+  <!-- ============ 5. 接口 ============ -->
+  <section class="card scene" data-scene="4">
+    <h2><span class="n">5</span> 接口约定 &amp; 常见坑</h2>
+    <div class="grid">
+      <div class="span7">
+        <span class="cmd">POST /v1/vram
+{"reserve_mib": 4096, "device": 0}     <span class="c"># 只动物理 GPU0</span>
+{"reserve_mib": 4096, "device": 1}     <span class="c"># 只动 CUDA device 1</span>
+{"reserve_mib": 4096, "gpu": 1}        <span class="c"># PR #2522 的旧字段名</span>
+{"reserve_mib": null}                  <span class="c"># 所有卡恢复启动 reserve（不能带 device）</span></span>
+        <p class="note"><span class="pill">200</span> 成功（含部分成功）· <span class="pill">400</span> 参数错或引擎拒绝（引擎不退出）·
+          <span class="pill">403</span> 外来 Origin · <span class="pill">415</span> Content-Type 不对 ·
+          <span class="pill">409</span> model_busy（排队请求最多等 300 s）· <span class="pill">503</span> 引擎挂/120 s 无响应</p>
+        <p class="note"><b>部分成功也是 200</b>：必须自己比对 <span class="mono">vram_free_mib ≥ reserve</span> 与
+          <span class="mono">expert_cache_mib == expert_cache_full_mib</span>。shrink 有下限（128 槽），grow 可能在驱动不给显存时停在较小尺寸。</p>
+      </div>
+      <div class="span5">
+        <ul class="muted" style="line-height:1.9;font-size:13.5px;margin:4px 0 0;padding-left:18px">
+          <li><b>常见误用</b>：<span class="mono">VRAM 1</span> 是“所有卡 reserve=1 MiB”，不是设备 1；新版用 <span class="mono">VRAM - 1</span> 表示“这张卡回到启动 reserve”。</li>
+          <li><b>只在内存</b>：服务重启会忘掉上次 reserve；unload 后再 load 会重新应用。</li>
+          <li><b>拒绝原因</b>：不是 --vram-elastic / peer-device / batch 正在解码 / prompt loan 未回 / low-RAM 模式。</li>
+          <li><b>设备号</b>：ComfyUI 是 <span class="mono">CUDA_VISIBLE_DEVICES=1,0</span>，逻辑号要映射成物理号再发 <span class="mono">device</span>。</li><li><b>请求 body</b>：<span class="mono">reserve_mib</span> 是绝对下限（不是差值）；<span class="mono">null</span> 不能与 <span class="mono">device</span> 同用。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 6. 收尾 ============ -->
+  <section class="card scene" data-scene="5">
+    <h2><span class="n">6</span> 一句话记住 &amp; 复现步骤</h2>
+    <div class="quote">
+      让 Strata 用<b>分段专家缓存</b>（<span class="mono">--vram-elastic</span>，main 0.1.83+ 支持 layer split 按卡），
+      在 ComfyUI 每次 <span class="mono">POST /prompt</span> 时自动
+      在 ComfyUI 每次 <span class="mono">POST /prompt</span> 时<b>按卡估算需求</b>，
+      只向不满足的卡发 <span class="mono">{"reserve_mib": N, "device": k}</span>；
+      队列空闲 2 s 后 <span class="mono">/free</span> 卸载生图模型、每卡回 512。
+    </div>
+    <div class="steps">
+      <div class="step"><div class="i">01</div><div class="t">引擎</div><div class="d">main 构建（0.1.83+），启动参数加 <span class="mono">--vram-elastic</span>，profile 设 <span class="mono">"vram_elastic": true</span></div></div>
+      <div class="step"><div class="i">02</div><div class="t">让出</div><div class="d">ComfyUI <span class="mono">POST /prompt</span> → <span class="mono">before_prompt()</span> → <span class="mono">{"reserve_mib": N, "device": k}</span></div></div>
+      <div class="step"><div class="i">03</div><div class="t">归还</div><div class="d">队列空闲 2 s → <span class="mono">/free</span> → 等 5 s → 每卡回 <span class="mono">512</span></div></div>
+      <div class="step"><div class="i">04</div><div class="t">验证</div><div class="d"><span class="mono">/v1/status</span> 看 <span class="mono">vram.reserve_mib</span> 与 <span class="mono">vram_free_mib ≥ reserve</span></div></div>
+    </div>
+    <p class="note">配套文档：<span class="mono">strata-multigpu-vram-elastic.md</span>（含源码改动、日志原样、排查清单）。</p>
+  </section>
+
+  <footer>
+    <span>Strata 多卡显存自动让给生图模型 · 方法与思路</span>
+    <span class="hint">自动播放：6 个场景 × 约 6 s，结尾停留 10 s · 支持 <kbd>←</kbd>/<kbd>→</kbd> 手动切换</span>
+  </footer>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  const SCENES = 6;
+  const TOTAL = 133;          // 秒，给 hyperframe 录屏用
+  const DWELL = 6.0;          // 每场景停留
+  const END_HOLD = 10.0;      // 结尾停留
+
+  const scenes = Array.from(document.querySelectorAll('.scene'));
+  const rail = document.getElementById('rail');
+  const countEls = Array.from(document.querySelectorAll('.count'));
+  const flowNodes = Array.from(document.querySelectorAll('#flow .node'));
+  const c2 = document.getElementById('c2');
+  const f2 = document.getElementById('f2');
+
+  let raf = null;
+  let current = -1;
+
+  function fmt(n){ return n.toLocaleString('en-US'); }
+
+  function animateCounts(){
+    countEls.forEach(function(el){
+      const to = parseFloat(el.dataset.to);
+      const t0 = performance.now();
+      const dur = 900;
+      function tick(now){
+        const p = Math.min(1, (now - t0) / dur);
+        const e = 1 - Math.pow(1 - p, 3);
+        el.textContent = Math.round(to * e).toString();
+        if (p < 1) requestAnimationFrame(tick);
+      }
+      el.textContent = '0';
+      requestAnimationFrame(tick);
+    });
+  }
+
+  function animateFlow(){
+    flowNodes.forEach(function(n, i){
+      n.classList.remove('on');
+      setTimeout(function(){ n.classList.add('on'); }, 140 * i);
+    });
+  }
+
+  function show(i){
+    if (i === current) return;
+    current = i;
+    scenes.forEach(function(s, k){
+      s.classList.toggle('in', k === i);
+    });
+    document.querySelectorAll('.shots .badge').forEach(function(b, k){
+      b.classList.toggle('on', k === i);
+    });
+    if (i === 0) {
+      // 场景 1：先显示满缓存，再收缩
+      c2.style.width = '26%'; c2.style.left = '69%'; c2.textContent = 'expert cache 9618 槽';
+      f2.style.width = '5%';
+      setTimeout(function(){
+        c2.style.left = '69%'; c2.style.width = '7%';
+        c2.textContent = '2520 槽';
+        f2.style.width = '24%';
+      }, 1400);
+    }
+    if (i === 2) animateFlow();
+    if (i === 3) animateCounts();
+    try {
+      (i === 0 ? document.getElementById('vram') : scenes[i]).scrollIntoView({behavior:'smooth', block:'center'});
+    } catch(e){}
+  }
+
+  // ---- 进度轨 ----
+  let t0 = performance.now();
+  function tick(){
+    const t = ((performance.now() - t0) / 1000) % TOTAL;
+    rail.style.width = (t / TOTAL * 100).toFixed(2) + '%';
+    const per = (TOTAL - END_HOLD) / SCENES;
+    const idx = Math.min(SCENES - 1, Math.floor(t / per));
+    show(idx);
+    raf = requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  // ---- 手动切换 ----
+  function goto(i){
+    i = (i + SCENES) % SCENES;
+    // 跳到该场景起点
+    const per = (TOTAL - END_HOLD) / SCENES;
+    t0 = performance.now() - i * per * 1000;
+  }
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'ArrowRight') goto(current + 1);
+    if (e.key === 'ArrowLeft')  goto(current - 1);
+  });
+
+  // ---- 场景跳转徽标 ----
+  const names = ['问题','机制','自动化','实测','接口与坑','收尾'];
+  const holder = document.createElement('div');
+  holder.className = 'shots';
+  names.forEach(function(n, k){
+    const b = document.createElement('span');
+    b.className = 'badge';
+    b.textContent = (k + 1) + ' ' + n;
+    b.addEventListener('click', function(){ goto(k); });
+    holder.appendChild(b);
+  });
+  const header = document.querySelector('header');
+  header.appendChild(holder);
+})();
+</script>
+</body>
+</html>
