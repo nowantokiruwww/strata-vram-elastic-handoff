@@ -1,0 +1,19 @@
+[Unit]
+Description=Strata local model (%i)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=STRATA_ALLOW_PATCHED_VISION=1
+Environment=PATH=/home/chen/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/chen
+ExecStart=/bin/bash -lc 'exec /home/chen/.local/bin/strata serve --profile /home/chen/.local/state/strata/launch/%i.json --host 0.0.0.0 --port 8080'
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/home/chen/strata-serve.log
+StandardError=append:/home/chen/strata-serve.log
+KillMode=mixed
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target
